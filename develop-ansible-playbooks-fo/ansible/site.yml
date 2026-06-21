@@ -1,0 +1,6 @@
+---
+- name: Harden servers
+  import_playbook: hardening.yml
+
+- name: Configure application runtime and monitoring
+  import_playbook: runtime.yml
