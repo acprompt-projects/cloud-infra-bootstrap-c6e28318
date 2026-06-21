@@ -1,0 +1,108 @@
+---
+- name: Initial server hardening
+  hosts: all
+  become: true
+  tags: [hardening]
+  vars_files:
+    - group_vars/all.yml
+
+  tasks:
+    - name: Update all packages
+      apt:
+        upgrade: dist
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_os_family == "Debian"
+
+    - name: Install security packages
+      package:
+        name: "{{ hardening_packages }}"
+        state: present
+
+    - name: Create admin user with sudo
+      user:
+        name: "{{ admin_user }}"
+        shell: /bin/bash
+        groups: sudo,wheel
+        append: true
+
+    - name: Authorize SSH key for admin user
+      authorized_key:
+        user: "{{ admin_user }}"
+        key: "{{ admin_ssh_key }}"
+        exclusive: true
+
+    - name: Harden SSH daemon configuration
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        validate: "sshd -t -f %s"
+      loop: "{{ sshd_hardening_rules }}"
+      notify: Restart sshd
+
+    - name: Configure UFW defaults (deny incoming)
+      ufw:
+        policy: deny
+        direction: incoming
+
+    - name: Allow SSH through UFW
+      ufw:
+        rule: allow
+        port: "{{ ssh_port }}"
+        proto: tcp
+
+    - name: Allow application ports through UFW
+      ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto | default('tcp') }}"
+      loop: "{{ ufw_allowed_ports }}"
+
+    - name: Enable UFW firewall
+      ufw:
+        state: enabled
+
+    - name: Set sysctl hardening parameters
+      sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value | string }}"
+        sysctl_set: true
+        state: present
+      loop: "{{ sysctl_hardening_params | dict2items }}"
+
+    - name: Deploy fail2ban jail configuration
+      copy:
+        dest: /etc/fail2ban/jail.local
+        mode: "0644"
+        content: |
+          [DEFAULT]
+          bantime = {{ fail2ban_bantime }}
+          findtime = {{ fail2ban_findtime }}
+          maxretry = {{ fail2ban_maxretry }}
+          [sshd]
+          enabled = true
+          port = {{ ssh_port }}
+          filter = sshd
+          logpath = /var/log/auth.log
+          maxretry = 3
+      notify: Restart fail2ban
+
+    - name: Disable unnecessary services
+      service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop: "{{ disabled_services }}"
+      ignore_errors: true
+
+  handlers:
+    - name: Restart sshd
+      service:
+        name: "{{ 'sshd' if ansible_os_family == 'RedHat' else 'ssh' }}"
+        state: restarted
+
+    - name: Restart fail2ban
+      service:
+        name: fail2ban
+        state: restarted
